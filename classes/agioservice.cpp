@@ -2092,9 +2092,9 @@ void AgIOService::onSerialRTCMDataReceived(const QByteArray& rtcmData)
     // CDC Architecture: Check NTRIP routing from SettingsManager
     auto* settings = SettingsManager::instance();
     // Route RTCM to GPS if configured
-    if (settings->nmea_sendToSerial() && m_serialWorker) {
+    if (settings->nmea_sendToSerial() && m_deviceManager) {
         // Send to main GPS port
-        m_serialWorker->writeToGPS(rtcmData);
+        m_deviceManager->sendToDevice("GPS", rtcmData);
 
         // Update NTRIP raw count for UI
         // ✅ RECTANGLE PATTERN: Direct access for increment
@@ -2357,74 +2357,43 @@ void AgIOService::onGPS2StatusChanged(bool connected, int quality, int satellite
     // ✅ RECTANGLE PATTERN: Auto-emitted via gpsConnectedChanged(), gpsQualityChanged(), satellitesChanged(), ageChanged()
 }
 
-// ✅ PHASE 6.1 - SerialMonitor functionality - SerialWorker QML integration
+// ✅ PHASE 6.1 - SerialMonitor functionality - DeviceManager QML integration
 bool AgIOService::openSerialPort(const QString& portType, const QString& portName, int baudRate)
 {
-    if (!m_serialWorker) {
-        qWarning() << "SerialWorker not available";
+    if (!m_deviceManager) {
+        qWarning() << "DeviceManager not available";
         return false;
     }
 
-    // Map QML moduleType to SerialWorker port methods (Phase 6.1)
+    // Map QML moduleType to DeviceManager device types (Phase DeviceInterface)
     bool result = false;
-    // ✅ CDC Compliance - Use async methods instead of BlockingQueuedConnection
     if (portType == "GPS") {
-        // CDC Architecture: Save GPS port configuration directly
         auto* settings = SettingsManager::instance();
         settings->setGnss_SerialPort(portName);
         settings->setGnss_BaudRate(baudRate);
-
-        QMetaObject::invokeMethod(m_serialWorker, "openGPSPortAsync", Qt::QueuedConnection,
-                                 Q_ARG(QString, portName),
-                                 Q_ARG(int, baudRate));
-        result = true; // Request sent successfully
+        result = m_deviceManager->connectDevice("GPS", portName, baudRate);
     } else if (portType == "IMU") {
-        // CDC Architecture: Save IMU port configuration directly
         auto* settings = SettingsManager::instance();
         settings->setImu_SerialPort(portName);
         settings->setImu_BaudRate(baudRate);
-
-        QMetaObject::invokeMethod(m_serialWorker, "openIMUPortAsync", Qt::QueuedConnection,
-                                 Q_ARG(QString, portName),
-                                 Q_ARG(int, baudRate));
-        result = true; // Request sent successfully
+        result = m_deviceManager->connectDevice("IMU", portName, baudRate);
     } else if (portType == "Steer") {
-        // CDC Architecture: Save AutoSteer port configuration directly
         auto* settings = SettingsManager::instance();
         settings->setSteer_SerialPort(portName);
         settings->setSteer_BaudRate(baudRate);
-
-        QMetaObject::invokeMethod(m_serialWorker, "openAutoSteerPortAsync", Qt::QueuedConnection,
-                                 Q_ARG(QString, portName),
-                                 Q_ARG(int, baudRate));
-        result = true; // Request sent successfully
+        result = m_deviceManager->connectDevice("AutoSteer", portName, baudRate);
     } else if (portType == "Machine") {
-        // Save Machine port configuration immediately
         auto* settings = SettingsManager::instance();
         settings->setMachine_SerialPort(portName);
         settings->setMachine_BaudRate(baudRate);
-
-        QMetaObject::invokeMethod(m_serialWorker, "openMachinePortAsync", Qt::QueuedConnection,
-                                 Q_ARG(QString, portName),
-                                 Q_ARG(int, baudRate));
-        result = true; // Request sent successfully
+        result = m_deviceManager->connectDevice("Machine", portName, baudRate);
     } else if (portType == "Blockage") {
-        // Save Blockage port configuration immediately
         auto* settings = SettingsManager::instance();
         settings->setBlockage_SerialPort(portName);
         settings->setBlockage_BaudRate(baudRate);
-
-        QMetaObject::invokeMethod(m_serialWorker, "openToolPortAsync", Qt::QueuedConnection,
-                                 Q_ARG(QString, portName),
-                                 Q_ARG(int, baudRate));
-        result = true; // Request sent successfully
+        result = m_deviceManager->connectDevice("Tool", portName, baudRate);
     } else {
-        // Generic fallback for other port types
-        QMetaObject::invokeMethod(m_serialWorker, "openPortAsync", Qt::QueuedConnection,
-                                 Q_ARG(QString, portType),
-                                 Q_ARG(QString, portName),
-                                 Q_ARG(int, baudRate));
-        result = true; // Request sent successfully
+        result = m_deviceManager->connectDevice(portType, portName, baudRate);
     }
 
     qDebug() << "SerialPort open request" << portType << portName << baudRate << "→" << result;
@@ -2433,137 +2402,74 @@ bool AgIOService::openSerialPort(const QString& portType, const QString& portNam
 
 void AgIOService::openSerialPortAsync(const QString& portType, const QString& portName, int baudRate)
 {
-    if (!m_serialWorker) {
-        qWarning() << "SerialWorker not available";
-        emit serialPortOpened(portType, false, "SerialWorker not available");
+    if (!m_deviceManager) {
+        qWarning() << "DeviceManager not available";
+        emit serialPortOpened(portType, false, "DeviceManager not available");
         return;
     }
 
-    qDebug() << "🔗 ✅ CDC COMPLIANT: Async SerialPort open request" << portType << portName << baudRate;
-
-    // ✅ CDC COMPLIANT: Use QueuedConnection instead of BlockingQueuedConnection
-    // Result will be received via signals from SerialWorker
-    if (portType == "GPS") {
-        QMetaObject::invokeMethod(m_serialWorker, "openGPSPortAsync", Qt::QueuedConnection,
-                                 Q_ARG(QString, portName),
-                                 Q_ARG(int, baudRate));
-    } else if (portType == "IMU") {
-        QMetaObject::invokeMethod(m_serialWorker, "openIMUPortAsync", Qt::QueuedConnection,
-                                 Q_ARG(QString, portName),
-                                 Q_ARG(int, baudRate));
-    } else if (portType == "Steer") {
-        QMetaObject::invokeMethod(m_serialWorker, "openAutoSteerPortAsync", Qt::QueuedConnection,
-                                 Q_ARG(QString, portName),
-                                 Q_ARG(int, baudRate));
-    } else if (portType == "Machine") {
-        QMetaObject::invokeMethod(m_serialWorker, "openMachinePortAsync", Qt::QueuedConnection,
-                                 Q_ARG(QString, portName),
-                                 Q_ARG(int, baudRate));
-    } else if (portType == "Blockage") {
-        QMetaObject::invokeMethod(m_serialWorker, "openToolPortAsync", Qt::QueuedConnection,
-                                 Q_ARG(QString, portName),
-                                 Q_ARG(int, baudRate));
-    } else {
-        qWarning() << "Unknown port type:" << portType;
-        emit serialPortOpened(portType, false, "Unknown port type: " + portType);
-    }
+    qDebug() << "DeviceManager: Async SerialPort open request" << portType << portName << baudRate;
+    m_deviceManager->openDeviceAsync(portType, portName, baudRate);
 }
 
 void AgIOService::closeSerialPort(const QString& portType)
 {
-    if (!m_serialWorker) {
-        qWarning() << "SerialWorker not available";
+    if (!m_deviceManager) {
+        qWarning() << "DeviceManager not available";
         return;
     }
 
-    // Map QML moduleType to SerialWorker port methods (Phase 6.1)
+    // Map QML moduleType to DeviceManager device types
     if (portType == "GPS") {
-        // CDC Architecture: Clear GPS port configuration directly
         auto* settings = SettingsManager::instance();
         settings->setGnss_SerialPort("");
-
-        QMetaObject::invokeMethod(m_serialWorker, "closeGPSPort", Qt::QueuedConnection);
-
-        // Update port connection status immediately for UI responsiveness
+        m_deviceManager->disconnectDevice("GPS");
         m_gpsPortConnected = false;
-        // ✅ RECTANGLE PATTERN: Auto-emitted via gpsPortConnectedChanged()
-
     } else if (portType == "IMU") {
-        // CDC Architecture: Clear IMU port configuration directly
         auto* settings = SettingsManager::instance();
         settings->setImu_SerialPort("");
-
-        QMetaObject::invokeMethod(m_serialWorker, "closeIMUPort", Qt::QueuedConnection);
-
+        m_deviceManager->disconnectDevice("IMU");
     } else if (portType == "Steer") {
-        // CDC Architecture: Clear AutoSteer port configuration directly
         auto* settings = SettingsManager::instance();
         settings->setSteer_SerialPort("");
-
-        QMetaObject::invokeMethod(m_serialWorker, "closeAutoSteerPort", Qt::QueuedConnection);
-
-        // Update connection status immediately for UI responsiveness
+        m_deviceManager->disconnectDevice("AutoSteer");
         m_steerConnected = false;
-        // ✅ RECTANGLE PATTERN: Auto-emitted via steerConnectedChanged()
-
     } else if (portType == "Machine") {
-        // CDC Architecture: Clear Machine port configuration directly
         auto* settings = SettingsManager::instance();
         settings->setMachine_SerialPort("");
-
-        QMetaObject::invokeMethod(m_serialWorker, "closeMachinePort", Qt::QueuedConnection);
-
-        // Update connection status immediately for UI responsiveness
+        m_deviceManager->disconnectDevice("Machine");
         m_machineConnected = false;
-        // ✅ RECTANGLE PATTERN: Auto-emitted via machineConnectedChanged()
-
     } else if (portType == "Blockage") {
-        // CDC Architecture: Clear Blockage port configuration directly
         auto* settings = SettingsManager::instance();
         settings->setBlockage_SerialPort("");
-
-        QMetaObject::invokeMethod(m_serialWorker, "closeToolPort", Qt::QueuedConnection);
-
-        // Update connection status immediately for UI responsiveness
+        m_deviceManager->disconnectDevice("Tool");
         m_blockageConnected = false;
-        // ✅ RECTANGLE PATTERN: Auto-emitted via blockageConnectedChanged()
-
     } else {
-        // Generic fallback for other port types
-        QMetaObject::invokeMethod(m_serialWorker, "closePort", Qt::QueuedConnection,
-                                 Q_ARG(QString, portType));
+        m_deviceManager->disconnectDevice(portType);
     }
 
-    qDebug() << "🔌 SerialPort close request" << portType;
+    qDebug() << "DeviceManager: SerialPort close request" << portType;
 }
 
 QStringList AgIOService::getAvailableSerialPorts()
 {
-    if (!m_serialWorker) {
-        qWarning() << "❌ SerialWorker not available";
+    if (!m_deviceManager) {
+        qWarning() << "DeviceManager not available";
         return QStringList();
     }
 
-    // ✅ CDC Compliance - Use async method instead of BlockingQueuedConnection
-    QMetaObject::invokeMethod(m_serialWorker, "scanAvailablePortsAsync", Qt::QueuedConnection);
-
-    // Return cached result immediately - async will update cache when ready
-    qDebug() << "🔍 Returning cached ports:" << m_cachedAvailablePorts.size() << "- async scan in progress";
-    return m_cachedAvailablePorts;
+    return m_deviceManager->scanAvailablePorts();
 }
 
 bool AgIOService::isSerialPortConnected(const QString& portType)
 {
-    if (!m_serialWorker) {
-        qWarning() << "❌ SerialWorker not available";
+    if (!m_deviceManager) {
+        qWarning() << "DeviceManager not available";
         return false;
     }
 
-    // ✅ CDC Compliance - Use async methods, trigger status check for real-time updates
-    QMetaObject::invokeMethod(m_serialWorker, "checkConnectionStatusAsync", Qt::QueuedConnection,
-                             Q_ARG(QString, portType));
-
-    // Return cached status immediately - async will update cache when ready
+    return m_deviceManager->isConnected(portType);
+}
     bool result = m_cachedConnectionStatus.value(portType, false);
     qDebug() << "🔍 Returning cached connection status for" << portType << ":" << result;
 
@@ -2572,37 +2478,23 @@ bool AgIOService::isSerialPortConnected(const QString& portType)
 
 void AgIOService::writeToSerialPort(const QString& portType, const QString& data)
 {
-    if (!m_serialWorker) {
-        qWarning() << "❌ SerialWorker not available";
+    if (!m_deviceManager) {
+        qWarning() << "DeviceManager not available";
         return;
     }
 
     // Convert QString to QByteArray and add line ending
     QByteArray dataBytes = (data + "\r\n").toUtf8();
 
-    // Map QML moduleType to SerialWorker port methods (Phase 6.1)
-    if (portType == "GPS") {
-        QMetaObject::invokeMethod(m_serialWorker, "writeToGPS", Qt::QueuedConnection,
-                                 Q_ARG(QByteArray, dataBytes));
-    } else if (portType == "IMU") {
-        QMetaObject::invokeMethod(m_serialWorker, "writeToIMU", Qt::QueuedConnection,
-                                 Q_ARG(QByteArray, dataBytes));
-    } else if (portType == "Steer") {
-        QMetaObject::invokeMethod(m_serialWorker, "writeToAutoSteer", Qt::QueuedConnection,
-                                 Q_ARG(QByteArray, dataBytes));
-    } else if (portType == "Machine") {
-        QMetaObject::invokeMethod(m_serialWorker, "writeToMachine", Qt::QueuedConnection,
-                                 Q_ARG(QByteArray, dataBytes));
+    // Map QML moduleType to DeviceManager device types
+    QString deviceType = portType;
+    if (portType == "Steer") {
+        deviceType = "AutoSteer";
     } else if (portType == "Blockage") {
-        QMetaObject::invokeMethod(m_serialWorker, "writeToTool", Qt::QueuedConnection,
-                                 Q_ARG(QByteArray, dataBytes));
-    } else {
-        // Generic fallback for other port types
-        QMetaObject::invokeMethod(m_serialWorker, "writeToPort", Qt::QueuedConnection,
-                                 Q_ARG(QString, portType),
-                                 Q_ARG(QByteArray, dataBytes));
+        deviceType = "Tool";
     }
 
+    m_deviceManager->sendToDevice(deviceType, dataBytes);
     qDebug() << "📤 SerialPort write" << portType << ":" << data;
 }
 
@@ -2654,18 +2546,19 @@ QString AgIOService::getPortOwner(const QString& portName)
 
 QString AgIOService::getConnectedPortName(const QString& moduleType)
 {
-    if (!m_serialWorker) {
+    if (!m_deviceManager) {
         return QString();
     }
 
-    // ✅ CDC Compliance - Use async methods, trigger port name query
-    QMetaObject::invokeMethod(m_serialWorker, "getPortNameAsync", Qt::QueuedConnection,
-                             Q_ARG(QString, moduleType));
+    // Map QML moduleType to DeviceManager device type
+    QString deviceType = moduleType;
+    if (moduleType == "Steer") {
+        deviceType = "AutoSteer";
+    } else if (moduleType == "Blockage") {
+        deviceType = "Tool";
+    }
 
-    // Return empty string immediately - actual name will arrive via onPortNameResult()
-    QString result;
-
-    return result;
+    return m_deviceManager->getPortName(deviceType);
 }
 
 bool AgIOService::validateModuleType(const QString& portName, const QString& expectedModuleType, int baudRate)

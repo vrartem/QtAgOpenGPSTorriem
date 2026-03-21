@@ -898,10 +898,6 @@ signals:
     void requestStartUDP(const QString& address, int port);
     void requestStopUDP();
     void requestBluetoothScan();
-    
-    // Serial Worker commands
-    void requestSerialWorkerStart();
-    void requestSerialWorkerStop();
 
     // ===== Missing NOTIFY signals for added properties =====
     void vehicleXChanged();

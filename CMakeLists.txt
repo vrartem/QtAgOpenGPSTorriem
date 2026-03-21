@@ -374,10 +374,9 @@ qt_add_qml_module(QtAgOpenGPS
     classes/ntripworker.cpp
     classes/ntripworker.h
     # Phase 6.0.24: udpworker removed (event-driven QUdpSocket in main thread)
-    # classes/udpworker.cpp
-    # classes/udpworker.h
-    classes/serialworker.cpp
-    classes/serialworker.h
+    # Phase DeviceInterface: serialworker replaced with devicemanager
+    # classes/serialworker.cpp
+    # classes/serialworker.h
     classes/qtserialdevice.h classes/qtserialdevice.cpp
 
     RESOURCES

@@ -30,12 +30,13 @@ AgIOService::AgIOService(QObject *parent)
     // Configuration variables removed - use SettingsManager::instance() directly
     // Phase 6.0.21: m_gpsThread removed (GPSWorker deleted)
     // Phase 6.0.24: m_udpThread removed (event-driven socket in main thread)
+    // Phase DeviceInterface: SerialWorker replaced with DeviceManager
     , m_ntripThread(nullptr)
-    , m_serialThread(nullptr)
     // Phase 6.0.21: m_gpsWorker removed (GPSWorker deleted)
     // Phase 6.0.24: m_udpWorker removed (event-driven socket in main thread)
+    // Phase DeviceInterface: DeviceManager handles serial in main thread (no thread needed)
     , m_ntripWorker(nullptr)
-    , m_serialWorker(nullptr)
+    , m_deviceManager(nullptr)
     , m_traffic(nullptr)  // Phase 6.0.21.2: Initialized FIRST (matches .h line 794 order)
     , m_pgnParser(nullptr)  // Phase 6.0.21: Centralized NMEA + PGN parser
     , m_heartbeatTimer(nullptr)
@@ -706,9 +707,9 @@ void AgIOService::startCommunication()
 
     // ✅ CDC Compliance - Initialize async caches by triggering initial scans
     QTimer::singleShot(500, this, [this]() {
-        if (m_serialWorker) {
+        if (m_deviceManager) {
             qDebug() << "🔧 Initializing serial port cache...";
-            QMetaObject::invokeMethod(m_serialWorker, "scanAvailablePortsAsync", Qt::QueuedConnection);
+            m_deviceManager->scanAvailablePortsAsync();
         }
     });
 
@@ -1059,15 +1060,11 @@ void AgIOService::shutdown()
     // Phase 6.0.24: m_udpWorker and m_udpThread removed (event-driven socket in main thread)
     // UDP socket cleanup handled by stopUDP() in agioservice_udp.cpp
 
-    if (m_serialWorker) {
-        m_serialWorker->deleteLater();
-        m_serialWorker = nullptr;
-    }
-    if (m_serialThread) {
-        m_serialThread->quit();
-        m_serialThread->wait(3000);
-        m_serialThread->deleteLater();
-        m_serialThread = nullptr;
+    // Phase DeviceInterface: DeviceManager cleanup
+    if (m_deviceManager) {
+        m_deviceManager->stopWorker();
+        m_deviceManager->disconnectAll();
+        m_deviceManager = nullptr;
     }
     
     qDebug() << "✅ AgIOService shutdown complete";
@@ -1157,18 +1154,16 @@ void AgIOService::setupWorkerThreads()
     // Phase 6.0.24: UDP socket in main thread (event-driven, no worker needed)
     // Event-driven QUdpSocket initialized after worker threads
 
-    // Create Serial worker thread
-    m_serialThread = new QThread(this);
-    m_serialThread->setObjectName("SerialWorkerThread");
-    m_serialWorker = new SerialWorker();
-    m_serialWorker->moveToThread(m_serialThread);
+    // Phase DeviceInterface: DeviceManager works in main thread (no QThread needed)
+    m_deviceManager = DeviceManager::instance();
+    m_deviceManager->startWorker();
 
-    // Phase 6.0.24: Start threads (2 workers: NTRIP, Serial)
+    // Phase 6.0.24: Start threads (1 worker: NTRIP)
     // UDP is now event-driven in main thread (no worker thread)
+    // DeviceManager is also in main thread
     m_ntripThread->start();
-    m_serialThread->start();
 
-    qCDebug(agioservice) << "Worker threads created and started (2 workers: NTRIP, Serial)";
+    qCDebug(agioservice) << "Worker threads created and started (1 worker: NTRIP, DeviceManager in main thread)";
 
     // Setup thread-safe connections
     connectWorkerSignals();
@@ -1217,81 +1212,58 @@ void AgIOService::connectWorkerSignals()
 
     qCDebug(agioservice) << "  ✅ UDP main thread signals connected (Phase 6.0.24 event-driven architecture)";
     
-    // === SERIAL WORKER CONNECTIONS ===
-    if (m_serialWorker) {
-        // Phase 6.0.21: GPS/GPS2 serial data connections removed (GPSWorker deleted)
-        // Will be reconnected in Phase 6.0.21.3 to AgIOService for parsing via PGNParser
+    // === DEVICE MANAGER CONNECTIONS (Phase DeviceInterface) ===
+    // DeviceManager works in main thread - no Qt::QueuedConnection needed
+    if (m_deviceManager) {
+        // Data reception signals - Legacy 3 ports
+        connect(m_deviceManager, &DeviceManager::imuDataReceived,
+                this, &AgIOService::onSerialIMUDataReceived);
+        connect(m_deviceManager, &DeviceManager::autosteerResponseReceived,
+                this, &AgIOService::onSerialAutosteerResponse);
 
-        connect(m_serialWorker, &SerialWorker::imuDataReceived,
-                this, &AgIOService::onSerialIMUDataReceived, Qt::QueuedConnection);
-        connect(m_serialWorker, &SerialWorker::autosteerResponseReceived,
-                this, &AgIOService::onSerialAutosteerResponse, Qt::QueuedConnection);
-
-        // PHASE 5.2 - Data reception signals for 5 new ports
-        connect(m_serialWorker, &SerialWorker::machineDataReceived,
-                this, &AgIOService::onSerialMachineDataReceived, Qt::QueuedConnection);
-        connect(m_serialWorker, &SerialWorker::radioDataReceived,
-                this, &AgIOService::onSerialRadioDataReceived, Qt::QueuedConnection);
-        connect(m_serialWorker, &SerialWorker::rtcmDataReceived,
-                this, &AgIOService::onSerialRTCMDataReceived, Qt::QueuedConnection);
-        connect(m_serialWorker, &SerialWorker::toolDataReceived,
-                this, &AgIOService::onSerialToolDataReceived, Qt::QueuedConnection);
-
-        // Generic port data signal
-        connect(m_serialWorker, &SerialWorker::portDataReceived,
-                this, &AgIOService::onSerialPortDataReceived, Qt::QueuedConnection);
-
-        // PHASE 6.0.24: onDataReceived removed - serial data handled by onSerialPortDataReceived above
+        // Data reception signals - 5 new ports
+        connect(m_deviceManager, &DeviceManager::machineDataReceived,
+                this, &AgIOService::onSerialMachineDataReceived);
+        connect(m_deviceManager, &DeviceManager::radioDataReceived,
+                this, &AgIOService::onSerialRadioDataReceived);
+        connect(m_deviceManager, &DeviceManager::rtcmDataReceived,
+                this, &AgIOService::onSerialRTCMDataReceived);
+        connect(m_deviceManager, &DeviceManager::toolDataReceived,
+                this, &AgIOService::onSerialToolDataReceived);
 
         // Connection status signals - Legacy 3 ports
-        connect(m_serialWorker, &SerialWorker::gpsConnected,
-                this, &AgIOService::onSerialGPSConnected, Qt::QueuedConnection);
-        connect(m_serialWorker, &SerialWorker::imuConnected,
-                this, &AgIOService::onSerialIMUConnected, Qt::QueuedConnection);
-        connect(m_serialWorker, &SerialWorker::autosteerConnected,
-                this, &AgIOService::onSerialAutosteerConnected, Qt::QueuedConnection);
+        connect(m_deviceManager, &DeviceManager::gpsConnected,
+                this, &AgIOService::onSerialGPSConnected);
+        connect(m_deviceManager, &DeviceManager::imuConnected,
+                this, &AgIOService::onSerialIMUConnected);
+        connect(m_deviceManager, &DeviceManager::autosteerConnected,
+                this, &AgIOService::onSerialAutosteerConnected);
 
-        // ✅ PHASE 5.2 - Connection status signals for 5 new ports
-        connect(m_serialWorker, &SerialWorker::gps2Connected,
-                this, &AgIOService::onSerialGPS2Connected, Qt::QueuedConnection);
-        connect(m_serialWorker, &SerialWorker::machineConnected,
-                this, &AgIOService::onSerialMachineConnected, Qt::QueuedConnection);
-        connect(m_serialWorker, &SerialWorker::radioConnected,
-                this, &AgIOService::onSerialRadioConnected, Qt::QueuedConnection);
-        connect(m_serialWorker, &SerialWorker::rtcmConnected,
-                this, &AgIOService::onSerialRTCMConnected, Qt::QueuedConnection);
-        connect(m_serialWorker, &SerialWorker::toolConnected,
-                this, &AgIOService::onSerialToolConnected, Qt::QueuedConnection);
-
-        // Generic port connection signal
-        connect(m_serialWorker, &SerialWorker::portConnected,
-                this, &AgIOService::onSerialPortConnected, Qt::QueuedConnection);
+        // Connection status signals - 5 new ports
+        connect(m_deviceManager, &DeviceManager::gps2Connected,
+                this, &AgIOService::onSerialGPS2Connected);
+        connect(m_deviceManager, &DeviceManager::machineConnected,
+                this, &AgIOService::onSerialMachineConnected);
+        connect(m_deviceManager, &DeviceManager::radioConnected,
+                this, &AgIOService::onSerialRadioConnected);
+        connect(m_deviceManager, &DeviceManager::rtcmConnected,
+                this, &AgIOService::onSerialRTCMConnected);
+        connect(m_deviceManager, &DeviceManager::toolConnected,
+                this, &AgIOService::onSerialToolConnected);
 
         // Error signals
-        connect(m_serialWorker, &SerialWorker::serialError,
-                this, &AgIOService::onSerialError, Qt::QueuedConnection);
+        connect(m_deviceManager, &DeviceManager::serialError,
+                this, &AgIOService::onSerialError);
 
-        // Worker control signals
-        connect(this, &AgIOService::requestSerialWorkerStart,
-                m_serialWorker, &SerialWorker::startWorker, Qt::QueuedConnection);
-        connect(this, &AgIOService::requestSerialWorkerStop,
-                m_serialWorker, &SerialWorker::stopWorker, Qt::QueuedConnection);
-
-        // ✅ CDC Compliance - Async operation result signals (replaces BlockingQueuedConnection)
-        connect(m_serialWorker, &SerialWorker::portOpenResult,
-                this, &AgIOService::onPortOpenResult, Qt::QueuedConnection);
-        connect(m_serialWorker, &SerialWorker::portCloseResult,
-                this, &AgIOService::onPortCloseResult, Qt::QueuedConnection);
-        connect(m_serialWorker, &SerialWorker::connectionStatusResult,
-                this, &AgIOService::onConnectionStatusResult, Qt::QueuedConnection);
-        connect(m_serialWorker, &SerialWorker::portNameResult,
-                this, &AgIOService::onPortNameResult, Qt::QueuedConnection);
-        connect(m_serialWorker, &SerialWorker::portBaudRateResult,
-                this, &AgIOService::onPortBaudRateResult, Qt::QueuedConnection);
-        connect(m_serialWorker, &SerialWorker::availablePortsResult,
-                this, &AgIOService::onAvailablePortsResult, Qt::QueuedConnection);
+        // Async operation result signals
+        connect(m_deviceManager, &DeviceManager::portOpenResult,
+                this, &AgIOService::onPortOpenResult);
+        connect(m_deviceManager, &DeviceManager::availablePortsResult,
+                this, &AgIOService::onAvailablePortsResult);
+        connect(m_deviceManager, &DeviceManager::connectionStatusResult,
+                this, &AgIOService::onConnectionStatusResult);
         
-        qDebug() << "  ✅ Serial worker signals connected";
+        qDebug() << "  ✅ DeviceManager signals connected";
     }
     
     // Phase 6.0.24: Enhanced UDP worker connections removed (event-driven socket)
@@ -2153,87 +2125,67 @@ void AgIOService::configureGPS2Port(const QString& portName, int baudRate)
 {
     qDebug() << "Configuring GPS2 port:" << portName << "at" << baudRate << "baud";
 
-    if (m_serialWorker) {
-        QMetaObject::invokeMethod(m_serialWorker, "configureGPS2Port",
-                                Qt::QueuedConnection,
-                                Q_ARG(QString, portName),
-                                Q_ARG(int, baudRate));
+    if (m_deviceManager) {
+        m_deviceManager->configureDevice("GPS2", portName, baudRate);
     }
 
     // CDC Architecture: Store GPS2 port in SettingsManager
     auto* settings = SettingsManager::instance();
     settings->setGnss_SerialPort(portName);  // GPS2 = GNSS port
-    // ✅ RECTANGLE PATTERN: Settings changes handled by SettingsManager singleton (no signal needed)
 }
 
 void AgIOService::configureMachinePort(const QString& portName, int baudRate)
 {
     qDebug() << "Configuring Machine port:" << portName << "at" << baudRate << "baud";
 
-    if (m_serialWorker) {
-        QMetaObject::invokeMethod(m_serialWorker, "configureMachinePort",
-                                Qt::QueuedConnection,
-                                Q_ARG(QString, portName),
-                                Q_ARG(int, baudRate));
+    if (m_deviceManager) {
+        m_deviceManager->configureDevice("Machine", portName, baudRate);
     }
 
     // CDC Architecture: Store Machine port in SettingsManager
     auto* settings = SettingsManager::instance();
     settings->setMachine_SerialPort(portName);
-    // ✅ RECTANGLE PATTERN: Settings changes handled by SettingsManager singleton (no signal needed)
 }
 
 void AgIOService::configureRadioPort(const QString& portName, int baudRate)
 {
     qDebug() << "Configuring Radio port:" << portName << "at" << baudRate << "baud";
 
-    if (m_serialWorker) {
-        QMetaObject::invokeMethod(m_serialWorker, "configureRadioPort",
-                                Qt::QueuedConnection,
-                                Q_ARG(QString, portName),
-                                Q_ARG(int, baudRate));
+    if (m_deviceManager) {
+        m_deviceManager->configureDevice("Radio", portName, baudRate);
     }
 
     // CDC Architecture: Store Radio port in SettingsManager
     auto* settings = SettingsManager::instance();
     settings->setSteer_SerialPort(portName);  // Radio = Steer port
     settings->setSteer_BaudRate(baudRate);
-    // ✅ RECTANGLE PATTERN: Settings changes handled by SettingsManager singleton (no signal needed)
 }
 
 void AgIOService::configureRTCMPort(const QString& portName, int baudRate)
 {
     qDebug() << "Configuring RTCM port:" << portName << "at" << baudRate << "baud";
 
-    if (m_serialWorker) {
-        QMetaObject::invokeMethod(m_serialWorker, "configureRTCMPort",
-                                Qt::QueuedConnection,
-                                Q_ARG(QString, portName),
-                                Q_ARG(int, baudRate));
+    if (m_deviceManager) {
+        m_deviceManager->configureDevice("RTCM", portName, baudRate);
     }
 
     // CDC Architecture: Store RTCM port in SettingsManager
     auto* settings = SettingsManager::instance();
     settings->setBlockage_SerialPort(portName);  // RTCM = Blockage port
     settings->setBlockage_BaudRate(baudRate);
-    // ✅ RECTANGLE PATTERN: Settings changes handled by SettingsManager singleton (no signal needed)
 }
 
 void AgIOService::configureToolPort(const QString& portName, int baudRate)
 {
     qDebug() << "Configuring Tool port:" << portName << "at" << baudRate << "baud";
 
-    if (m_serialWorker) {
-        QMetaObject::invokeMethod(m_serialWorker, "configureToolPort",
-                                Qt::QueuedConnection,
-                                Q_ARG(QString, portName),
-                                Q_ARG(int, baudRate));
+    if (m_deviceManager) {
+        m_deviceManager->configureDevice("Tool", portName, baudRate);
     }
 
     // CDC Architecture: Store Tool port in SettingsManager
     auto* settings = SettingsManager::instance();
     settings->setMachine_SerialPort(portName);  // Tool = Machine port
-    // ✅ RECTANGLE PATTERN: Settings changes handled by SettingsManager singleton (no signal needed)
 }
 
 // ===== PHASE 5.3 - Extended Worker slots implementation =====

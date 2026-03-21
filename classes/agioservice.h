@@ -16,9 +16,10 @@
 
 // Phase 6.0.21: GPSWorker removed (useless thread - no I/O)
 // Phase 6.0.24: UDPWorker removed (event-driven QUdpSocket in main thread)
+// Phase DeviceInterface: SerialWorker replaced with DeviceManager
 #include "ctraffic.h"   // Phase 6.0.24: CTraffic extracted from udpworker.h
 #include "ntripworker.h"
-#include "serialworker.h"
+#include "devicemanager.h"
 #include "pgnparser.h"  // Phase 6.0.21: Centralized NMEA + PGN parser
 
 // Phase 6.0.24: Logging category for AgIOService debug control
@@ -595,7 +596,7 @@ private slots:
     void checkModuleHeartbeats();
     
     
-    // Serial Worker slots - Legacy 3 ports
+    // Serial Worker slots - Legacy 3 ports (now connected to DeviceManager)
     void onSerialIMUDataReceived(const QByteArray& imuData);
     void onSerialAutosteerResponse(const QByteArray& response);
     void onSerialGPSConnected(bool connected);
@@ -603,7 +604,7 @@ private slots:
     void onSerialAutosteerConnected(bool connected);
     void onSerialError(const QString& portName, const QString& error);
 
-    // ✅ PHASE 5.2 - Extended Serial Worker slots for 5 new ports
+    // ✅ PHASE 5.2 - Extended Serial Worker slots for 5 new ports (now connected to DeviceManager)
     void onSerialGPS2Connected(bool connected);
     void onSerialMachineConnected(bool connected);
     void onSerialRadioConnected(bool connected);
@@ -611,14 +612,14 @@ private slots:
     void onSerialToolConnected(bool connected);
     void onSerialPortConnected(const QString& portType, bool connected);
 
-    // Extended data reception slots
+    // Extended data reception slots (now connected to DeviceManager)
     void onSerialMachineDataReceived(const QByteArray& machineData);
     void onSerialRadioDataReceived(const QByteArray& radioData);
     void onSerialRTCMDataReceived(const QByteArray& rtcmData);
     void onSerialToolDataReceived(const QByteArray& toolData);
     void onSerialPortDataReceived(const QString& portType, const QByteArray& data);
 
-    // ✅ CDC Compliance - Async operation result handlers (replaces BlockingQueuedConnection)
+    // ✅ CDC Compliance - Async operation result handlers (now connected to DeviceManager)
     void onPortOpenResult(const QString& portType, bool success, const QString& errorMessage);
     void onPortCloseResult(const QString& portType, bool success);
     void onConnectionStatusResult(const QString& portType, bool isConnected);
@@ -626,7 +627,7 @@ private slots:
     void onPortBaudRateResult(const QString& portType, int baudRate);
     void onAvailablePortsResult(const QStringList& ports);
 
-    // Port configuration slots
+    // Port configuration slots (now using DeviceManager)
     void configureGPS2Port(const QString& portName, int baudRate);
     void configureMachinePort(const QString& portName, int baudRate);
     void configureRadioPort(const QString& portName, int baudRate);
@@ -1038,14 +1039,15 @@ private:
     // Worker threads
     // Phase 6.0.21: m_gpsThread removed (GPSWorker deleted - useless thread)
     // Phase 6.0.24: m_udpThread removed (event-driven socket in main thread)
+    // Phase DeviceInterface: DeviceManager handles serial in main thread
     QThread* m_ntripThread;
-    QThread* m_serialThread;
 
     // Workers
     // Phase 6.0.21: m_gpsWorker removed (deleted - useless thread with no I/O)
     // Phase 6.0.24: m_udpWorker removed (event-driven socket in main thread)
+    // Phase DeviceInterface: SerialWorker replaced with DeviceManager
     NTRIPWorker* m_ntripWorker;
-    SerialWorker* m_serialWorker;
+    DeviceManager* m_deviceManager;
 
     // Phase 6.0.24: Event-driven UDP socket in main thread
     QUdpSocket* m_udpSocket;

@@ -5,6 +5,7 @@
 #include <QQmlEngine>
 #include <QMutex>
 #include <QMap>
+#include <QTimer>
 #include <QSerialPortInfo>
 #include "deviceinterface.h"
 #include "qtserialdevice.h"
@@ -14,8 +15,16 @@ class DeviceManager : public QObject {
     QML_ELEMENT
     QML_SINGLETON
 
-    Q_PROPERTY(QVariantList availablePorts READ availablePorts NOTIFY availablePortsChanged)
     Q_PROPERTY(QStringList connectedDeviceTypes READ connectedDeviceTypes NOTIFY connectedDeviceTypesChanged)
+
+    static const QString PORT_GPS;
+    static const QString PORT_IMU;
+    static const QString PORT_AUTOSTEER;
+    static const QString PORT_GPS2;
+    static const QString PORT_MACHINE;
+    static const QString PORT_RADIO;
+    static const QString PORT_RTCM;
+    static const QString PORT_TOOL;
 
 public:
     static DeviceManager* instance();
@@ -35,13 +44,63 @@ public:
 
     QStringList connectedDeviceTypes() const;
 
+    void startWorker();
+    void stopWorker();
+
+    Q_INVOKABLE void configureDevice(const QString& deviceType, const QString& portName, int baudRate);
+    Q_INVOKABLE void openDeviceAsync(const QString& deviceType, const QString& portName, int baudRate);
+    Q_INVOKABLE void scanAvailablePortsAsync();
+    Q_INVOKABLE void checkConnectionStatusAsync(const QString& deviceType);
+
+    Q_INVOKABLE QStringList getActivePortTypes();
+
+    static QStringList allPortTypes();
+    static QString getErrorString(QSerialPortError error);
+
+    bool isValidNMEASentence(const QString& sentence);
+    QString calculateNMEAChecksum(const QString& sentence);
+
 signals:
     void deviceConnected(const QString& deviceType, const QString& portName);
     void deviceDisconnected(const QString& deviceType);
     void deviceError(const QString& deviceType, const QString& error);
     void deviceDataReceived(const QString& deviceType, const QByteArray& data);
+
     void availablePortsChanged();
     void connectedDeviceTypesChanged();
+    void workerStarted();
+    void workerStopped();
+
+    void portOpenResult(const QString& deviceType, bool success, const QString& errorMessage);
+    void availablePortsResult(const QStringList& ports);
+    void connectionStatusResult(const QString& deviceType, bool isConnected);
+
+    void gpsConnected(bool connected);
+    void imuConnected(bool connected);
+    void autosteerConnected(bool connected);
+    void gps2Connected(bool connected);
+    void machineConnected(bool connected);
+    void radioConnected(bool connected);
+    void rtcmConnected(bool connected);
+    void toolConnected(bool connected);
+
+    void gpsDataReceived(const QString& nmea);
+    void imuDataReceived(const QByteArray& data);
+    void autosteerResponseReceived(const QByteArray& data);
+    void gps2DataReceived(const QString& nmea);
+    void machineDataReceived(const QByteArray& data);
+    void radioDataReceived(const QByteArray& data);
+    void rtcmDataReceived(const QByteArray& data);
+    void toolDataReceived(const QByteArray& data);
+
+    void serialDataReceived(const QString& portName, const QByteArray& data);
+    void serialError(const QString& portName, const QString& error);
+
+private slots:
+    void onDeviceReadyRead(const QString& deviceType, const QByteArray& data);
+    void onDeviceError(const QString& deviceType, const QString& error);
+    void onDeviceConnectionStateChanged(const QString& deviceType, bool connected);
+    void checkConnections();
 
 private:
     explicit DeviceManager(QObject* parent = nullptr);
@@ -56,6 +115,16 @@ private:
     QMap<QString, DeviceInterface*> m_devices;
     QMap<QString, QString> m_devicePorts;
     QMap<QString, int> m_deviceBaudRates;
+    QMap<QString, QByteArray> m_deviceBuffers;
+    QMap<QString, bool> m_deviceConnected;
+
+    QTimer* m_connectionTimer;
+    bool m_isRunning;
+
+    void processDeviceBuffer(const QString& deviceType);
+    QStringList extractNMEASentences(QByteArray& buffer);
+    void emitSpecificConnectionSignal(const QString& deviceType, bool connected);
+    void emitSpecificDataSignal(const QString& deviceType, const QByteArray& data);
 };
 
 #endif // DEVICEMANAGER_H

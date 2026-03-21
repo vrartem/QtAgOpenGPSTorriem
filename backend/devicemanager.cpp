@@ -1,16 +1,29 @@
 #include "devicemanager.h"
 #include <QDebug>
+#include <QCoreApplication>
+
+const QString DeviceManager::PORT_GPS = "GPS";
+const QString DeviceManager::PORT_IMU = "IMU";
+const QString DeviceManager::PORT_AUTOSTEER = "AutoSteer";
+const QString DeviceManager::PORT_GPS2 = "GPS2";
+const QString DeviceManager::PORT_MACHINE = "Machine";
+const QString DeviceManager::PORT_RADIO = "Radio";
+const QString DeviceManager::PORT_RTCM = "RTCM";
+const QString DeviceManager::PORT_TOOL = "Tool";
 
 DeviceManager* DeviceManager::s_instance = nullptr;
 QMutex DeviceManager::s_mutex;
 bool DeviceManager::s_cpp_created = false;
 
 DeviceManager::DeviceManager(QObject* parent)
-    : QObject(parent) {
+    : QObject(parent)
+    , m_connectionTimer(nullptr)
+    , m_isRunning(false) {
     qDebug() << "DeviceManager created";
 }
 
 DeviceManager::~DeviceManager() {
+    stopWorker();
     disconnectAll();
     qDebug() << "DeviceManager destroyed";
 }
@@ -30,6 +43,10 @@ DeviceManager* DeviceManager::create(QQmlEngine* qmlEngine, QJSEngine* jsEngine)
     return instance();
 }
 
+QStringList DeviceManager::allPortTypes() {
+    return {PORT_GPS, PORT_IMU, PORT_AUTOSTEER, PORT_GPS2, PORT_MACHINE, PORT_RADIO, PORT_RTCM, PORT_TOOL};
+}
+
 bool DeviceManager::connectDevice(const QString& deviceType, const QString& portName, int baudRate) {
     if (m_devices.contains(deviceType)) {
         disconnectDevice(deviceType);
@@ -40,26 +57,26 @@ bool DeviceManager::connectDevice(const QString& deviceType, const QString& port
     params["baudRate"] = baudRate;
 
     connect(device, &DeviceInterface::readyRead, this, [this, deviceType](const QByteArray& data) {
-        emit deviceDataReceived(deviceType, data);
+        onDeviceReadyRead(deviceType, data);
     });
 
     connect(device, &DeviceInterface::errorOccurred, this, [this, deviceType](const QString& error) {
-        emit deviceError(deviceType, error);
+        onDeviceError(deviceType, error);
     });
 
     connect(device, &DeviceInterface::connectionStateChanged, this, [this, deviceType](bool connected) {
-        if (connected) {
-            emit deviceConnected(deviceType, m_devicePorts.value(deviceType));
-        } else {
-            emit deviceDisconnected(deviceType);
-        }
+        onDeviceConnectionStateChanged(deviceType, connected);
     });
 
     if (device->connect(portName, params)) {
         m_devices[deviceType] = device;
         m_devicePorts[deviceType] = portName;
         m_deviceBaudRates[deviceType] = baudRate;
+        m_deviceBuffers[deviceType] = QByteArray();
+        m_deviceConnected[deviceType] = true;
         emit connectedDeviceTypesChanged();
+        emit deviceConnected(deviceType, portName);
+        emitSpecificConnectionSignal(deviceType, true);
         return true;
     }
 
@@ -74,7 +91,10 @@ void DeviceManager::disconnectDevice(const QString& deviceType) {
         delete device;
         m_devicePorts.remove(deviceType);
         m_deviceBaudRates.remove(deviceType);
+        m_deviceBuffers.remove(deviceType);
+        m_deviceConnected[deviceType] = false;
         emit deviceDisconnected(deviceType);
+        emitSpecificConnectionSignal(deviceType, false);
         emit connectedDeviceTypesChanged();
     }
 }
@@ -142,4 +162,230 @@ bool DeviceManager::isPortAvailable(const QString& portName) {
 
 QStringList DeviceManager::connectedDeviceTypes() const {
     return m_devices.keys();
+}
+
+void DeviceManager::startWorker() {
+    qDebug() << "DeviceManager::startWorker";
+    if (m_isRunning) return;
+    m_isRunning = true;
+    m_connectionTimer = new QTimer(this);
+    m_connectionTimer->setSingleShot(false);
+    m_connectionTimer->setInterval(5000);
+    connect(m_connectionTimer, &QTimer::timeout, this, &DeviceManager::checkConnections);
+    m_connectionTimer->start();
+    emit workerStarted();
+}
+
+void DeviceManager::stopWorker() {
+    qDebug() << "DeviceManager::stopWorker";
+    if (!m_isRunning) return;
+    m_isRunning = false;
+    if (m_connectionTimer) {
+        m_connectionTimer->stop();
+        delete m_connectionTimer;
+        m_connectionTimer = nullptr;
+    }
+    emit workerStopped();
+}
+
+void DeviceManager::configureDevice(const QString& deviceType, const QString& portName, int baudRate) {
+    if (m_deviceConnected.value(deviceType, false)) {
+        disconnectDevice(deviceType);
+    }
+    connectDevice(deviceType, portName, baudRate);
+}
+
+void DeviceManager::openDeviceAsync(const QString& deviceType, const QString& portName, int baudRate) {
+    bool success = connectDevice(deviceType, portName, baudRate);
+    QString errorMessage = success ? "" : "Failed to open device";
+    emit portOpenResult(deviceType, success, errorMessage);
+}
+
+void DeviceManager::scanAvailablePortsAsync() {
+    emit availablePortsResult(scanAvailablePorts());
+}
+
+void DeviceManager::checkConnectionStatusAsync(const QString& deviceType) {
+    emit connectionStatusResult(deviceType, isConnected(deviceType));
+}
+
+QStringList DeviceManager::getActivePortTypes() {
+    QStringList activeTypes;
+    for (auto it = m_deviceConnected.begin(); it != m_deviceConnected.end(); ++it) {
+        if (it.value()) {
+            activeTypes << it.key();
+        }
+    }
+    return activeTypes;
+}
+
+QString DeviceManager::getErrorString(QSerialPortError error) {
+    switch (error) {
+        case QSerialPort::DeviceNotFoundError: return "Device not found";
+        case QSerialPort::PermissionError: return "Permission denied";
+        case QSerialPort::OpenError: return "Unable to open port";
+        case QSerialPort::WriteError: return "Write error";
+        case QSerialPort::ReadError: return "Read error";
+        case QSerialPort::ResourceError: return "Resource error (device disconnected)";
+        case QSerialPort::UnsupportedOperationError: return "Unsupported operation";
+        case QSerialPort::TimeoutError: return "Timeout error";
+        default: return "Unknown error";
+    }
+}
+
+bool DeviceManager::isValidNMEASentence(const QString& sentence) {
+    if (sentence.length() < 7) return false;
+    if (!sentence.startsWith('$')) return false;
+    if (!sentence.contains('*')) return false;
+
+    int checksumIndex = sentence.lastIndexOf('*');
+    if (checksumIndex == -1 || checksumIndex >= sentence.length() - 2) return false;
+
+    QString datapart = sentence.mid(1, checksumIndex - 1);
+    QString providedChecksum = sentence.mid(checksumIndex + 1, 2);
+    QString calculatedChecksum = calculateNMEAChecksum(datapart);
+
+    return (providedChecksum.toUpper() == calculatedChecksum.toUpper());
+}
+
+QString DeviceManager::calculateNMEAChecksum(const QString& sentence) {
+    uint8_t checksum = 0;
+    for (const QChar& ch : sentence) {
+        checksum ^= ch.toLatin1();
+    }
+    return QString("%1").arg(checksum, 2, 16, QChar('0')).toUpper();
+}
+
+void DeviceManager::onDeviceReadyRead(const QString& deviceType, const QByteArray& data) {
+    if (!m_deviceBuffers.contains(deviceType)) {
+        m_deviceBuffers[deviceType] = QByteArray();
+    }
+    m_deviceBuffers[deviceType].append(data);
+
+    QString portName = m_devicePorts.value(deviceType, deviceType);
+    emit serialDataReceived(portName, data);
+
+    processDeviceBuffer(deviceType);
+}
+
+void DeviceManager::onDeviceError(const QString& deviceType, const QString& error) {
+    QString portName = m_devicePorts.value(deviceType, deviceType);
+    emit deviceError(deviceType, error);
+    emit serialError(portName, error);
+
+    if (error.contains("disconnected") || error.contains("not found")) {
+        disconnectDevice(deviceType);
+    }
+}
+
+void DeviceManager::onDeviceConnectionStateChanged(const QString& deviceType, bool connected) {
+    m_deviceConnected[deviceType] = connected;
+    if (connected) {
+        emit deviceConnected(deviceType, m_devicePorts.value(deviceType));
+    } else {
+        emit deviceDisconnected(deviceType);
+    }
+    emitSpecificConnectionSignal(deviceType, connected);
+}
+
+void DeviceManager::checkConnections() {
+    for (auto it = m_devices.begin(); it != m_devices.end(); ++it) {
+        const QString& deviceType = it.key();
+        DeviceInterface* device = it.value();
+
+        if (device && !device->isConnected() && m_deviceConnected.value(deviceType, false)) {
+            m_deviceConnected[deviceType] = false;
+            emit deviceDisconnected(deviceType);
+            emitSpecificConnectionSignal(deviceType, false);
+        }
+    }
+}
+
+void DeviceManager::processDeviceBuffer(const QString& deviceType) {
+    if (!m_deviceBuffers.contains(deviceType)) return;
+
+    QByteArray& buffer = m_deviceBuffers[deviceType];
+    QString portName = m_devicePorts.value(deviceType, deviceType);
+
+    if (deviceType == PORT_GPS || deviceType == PORT_GPS2) {
+        QStringList sentences = extractNMEASentences(buffer);
+        for (const QString& sentence : std::as_const(sentences)) {
+            if (isValidNMEASentence(sentence)) {
+                emit gpsDataReceived(sentence);
+                emit deviceDataReceived(deviceType, sentence.toUtf8());
+            }
+        }
+    } else if (deviceType == PORT_RTCM) {
+        if (buffer.size() >= 3) {
+            emit rtcmDataReceived(buffer);
+            emit deviceDataReceived(deviceType, buffer);
+            buffer.clear();
+        }
+    } else {
+        while (buffer.contains('\n')) {
+            int index = buffer.indexOf('\n');
+            QByteArray line = buffer.left(index);
+            buffer.remove(0, index + 1);
+            if (line.endsWith('\r')) {
+                line.chop(1);
+            }
+            if (!line.isEmpty()) {
+                emitSpecificDataSignal(deviceType, line);
+                emit deviceDataReceived(deviceType, line);
+            }
+        }
+    }
+}
+
+QStringList DeviceManager::extractNMEASentences(QByteArray& buffer) {
+    QStringList sentences;
+    while (buffer.contains('\n')) {
+        int index = buffer.indexOf('\n');
+        QByteArray line = buffer.left(index);
+        buffer.remove(0, index + 1);
+        if (line.endsWith('\r')) {
+            line.chop(1);
+        }
+        QString sentence = QString::fromLatin1(line);
+        if (!sentence.isEmpty()) {
+            sentences << sentence;
+        }
+    }
+    return sentences;
+}
+
+void DeviceManager::emitSpecificConnectionSignal(const QString& deviceType, bool connected) {
+    if (deviceType == PORT_GPS) {
+        emit gpsConnected(connected);
+    } else if (deviceType == PORT_IMU) {
+        emit imuConnected(connected);
+    } else if (deviceType == PORT_AUTOSTEER) {
+        emit autosteerConnected(connected);
+    } else if (deviceType == PORT_GPS2) {
+        emit gps2Connected(connected);
+    } else if (deviceType == PORT_MACHINE) {
+        emit machineConnected(connected);
+    } else if (deviceType == PORT_RADIO) {
+        emit radioConnected(connected);
+    } else if (deviceType == PORT_RTCM) {
+        emit rtcmConnected(connected);
+    } else if (deviceType == PORT_TOOL) {
+        emit toolConnected(connected);
+    }
+}
+
+void DeviceManager::emitSpecificDataSignal(const QString& deviceType, const QByteArray& data) {
+    if (deviceType == PORT_IMU) {
+        emit imuDataReceived(data);
+    } else if (deviceType == PORT_AUTOSTEER) {
+        emit autosteerResponseReceived(data);
+    } else if (deviceType == PORT_GPS2) {
+        emit gps2DataReceived(QString::fromLatin1(data));
+    } else if (deviceType == PORT_MACHINE) {
+        emit machineDataReceived(data);
+    } else if (deviceType == PORT_RADIO) {
+        emit radioDataReceived(data);
+    } else if (deviceType == PORT_TOOL) {
+        emit toolDataReceived(data);
+    }
 }

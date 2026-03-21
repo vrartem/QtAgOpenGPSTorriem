@@ -378,6 +378,7 @@ qt_add_qml_module(QtAgOpenGPS
     # classes/udpworker.h
     classes/serialworker.cpp
     classes/serialworker.h
+    classes/qtserialdevice.h classes/qtserialdevice.cpp
 
     RESOURCES
     ${IMAGE_REL_PATHS}
@@ -411,6 +412,8 @@ qt_add_qml_module(QtAgOpenGPS
     SOURCES backend/worldgrid.h backend/worldgrid.cpp
     SOURCES backend/sectionproperties.h backend/sectionproperties.cpp
     SOURCES backend/layerservice.h backend/layerservice.cpp
+    SOURCES backend/deviceinterface.h backend/deviceinterface.cpp
+    SOURCES backend/devicemanager.h backend/devicemanager.cpp
     SOURCES models/recordedpathmodel.h models/recordedpathmodel.cpp
     SOURCES models/fencelinemodel.h models/fencelinemodel.cpp
     SOURCES models/flagmodel.h models/flagmodel.cpp

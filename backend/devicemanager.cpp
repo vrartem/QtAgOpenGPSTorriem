@@ -2,7 +2,7 @@
 #include <QDebug>
 #include <QCoreApplication>
 
-const QString DeviceManager::PORT_GPS = "GPS";
+const QString DeviceManager::PORT_GPS = "Gnss";
 const QString DeviceManager::PORT_IMU = "IMU";
 const QString DeviceManager::PORT_AUTOSTEER = "AutoSteer";
 const QString DeviceManager::PORT_GPS2 = "GPS2";
@@ -18,12 +18,23 @@ bool DeviceManager::s_cpp_created = false;
 DeviceManager::DeviceManager(QObject* parent)
     : QObject(parent)
     , m_connectionTimer(nullptr)
-    , m_isRunning(false) {
+    , m_isRunning(false)
+    , m_bluetoothScanner(nullptr)
+    , m_bluetoothDiscoveryActive(false) {
     qDebug() << "DeviceManager created";
+
+    m_bluetoothScanner = new BluetoothScanner(this);
+    connect(m_bluetoothScanner, &BluetoothScanner::deviceDiscovered,
+            this, &DeviceManager::onBluetoothDeviceDiscovered);
+    connect(m_bluetoothScanner, &BluetoothScanner::discoveryFinished,
+            this, &DeviceManager::onBluetoothDiscoveryFinished);
+    connect(m_bluetoothScanner, &BluetoothScanner::discoveryError,
+            this, &DeviceManager::onBluetoothDiscoveryError);
 }
 
 DeviceManager::~DeviceManager() {
     stopWorker();
+    stopBluetoothDiscovery();
     disconnectAll();
     qDebug() << "DeviceManager destroyed";
 }
@@ -52,7 +63,12 @@ bool DeviceManager::connectDevice(const QString& deviceType, const QString& port
         disconnectDevice(deviceType);
     }
 
-    QtSerialDevice* device = new QtSerialDevice();
+    DeviceInterface* device = DeviceFactory::createDevice(portName);
+    if (!device) {
+        qWarning() << "DeviceManager: Failed to create device for" << portName;
+        return false;
+    }
+
     QVariantMap params;
     params["baudRate"] = baudRate;
 
@@ -128,32 +144,27 @@ void DeviceManager::sendToDevice(const QString& deviceType, const QByteArray& da
 }
 
 QVariantList DeviceManager::availablePorts() {
-    QVariantList ports;
-    const auto serialPorts = QSerialPortInfo::availablePorts();
-    for (const QSerialPortInfo& portInfo : serialPorts) {
-        QVariantMap port;
-        port["portName"] = portInfo.portName();
-        port["description"] = portInfo.description();
-        port["manufacturer"] = portInfo.manufacturer();
-        port["serialNumber"] = portInfo.serialNumber();
-        ports.append(port);
-    }
-    return ports;
+    return DeviceFactory::availablePorts();
 }
 
 QStringList DeviceManager::scanAvailablePorts() {
     QStringList portNames;
-    const auto serialPorts = QSerialPortInfo::availablePorts();
-    for (const QSerialPortInfo& portInfo : serialPorts) {
-        portNames << portInfo.portName();
+    const QVariantList ports = DeviceFactory::availablePorts();
+    for (const QVariant& portVariant : ports) {
+        const QVariantMap port = portVariant.toMap();
+        const QString portName = port.value("portName").toString();
+        if (!portName.isEmpty()) {
+            portNames << portName;
+        }
     }
     return portNames;
 }
 
 bool DeviceManager::isPortAvailable(const QString& portName) {
-    const auto serialPorts = QSerialPortInfo::availablePorts();
-    for (const QSerialPortInfo& portInfo : serialPorts) {
-        if (portInfo.portName() == portName) {
+    const QVariantList ports = DeviceFactory::availablePorts();
+    for (const QVariant& portVariant : ports) {
+        const QVariantMap port = portVariant.toMap();
+        if (port.value("portName").toString() == portName) {
             return true;
         }
     }
@@ -219,7 +230,7 @@ QStringList DeviceManager::getActivePortTypes() {
     return activeTypes;
 }
 
-QString DeviceManager::getErrorString(QSerialPortError error) {
+QString DeviceManager::getErrorString(QSerialPort::SerialPortError error) {
     switch (error) {
         case QSerialPort::DeviceNotFoundError: return "Device not found";
         case QSerialPort::PermissionError: return "Permission denied";
@@ -388,4 +399,58 @@ void DeviceManager::emitSpecificDataSignal(const QString& deviceType, const QByt
     } else if (deviceType == PORT_TOOL) {
         emit toolDataReceived(data);
     }
+}
+
+void DeviceManager::startBluetoothDiscovery() {
+    if (m_bluetoothScanner && !m_bluetoothDiscoveryActive) {
+        qDebug() << "DeviceManager: Starting Bluetooth discovery";
+        m_bluetoothDiscoveryActive = true;
+        m_bluetoothDevices.clear();
+        emit bluetoothDiscoveryStarted();
+        m_bluetoothScanner->startDiscovery();
+    }
+}
+
+void DeviceManager::stopBluetoothDiscovery() {
+    if (m_bluetoothScanner && m_bluetoothDiscoveryActive) {
+        qDebug() << "DeviceManager: Stopping Bluetooth discovery";
+        m_bluetoothScanner->stopDiscovery();
+        m_bluetoothDiscoveryActive = false;
+        emit bluetoothDiscoveryStopped();
+    }
+}
+
+QVariantList DeviceManager::getBluetoothDevices() {
+    if (m_bluetoothScanner) {
+        m_bluetoothDevices = m_bluetoothScanner->getDiscoveredDevices();
+        emit bluetoothDevicesUpdated(m_bluetoothDevices);
+        return m_bluetoothDevices;
+    }
+    return QVariantList();
+}
+
+bool DeviceManager::isBluetoothDiscoveryActive() const {
+    return m_bluetoothDiscoveryActive;
+}
+
+QStringList DeviceManager::availableBaudRates() {
+    return DeviceFactory::availableBaudRates();
+}
+
+void DeviceManager::onBluetoothDeviceDiscovered(const QVariantMap& device) {
+    qDebug() << "DeviceManager: Bluetooth device discovered:" << device["deviceName"].toString();
+}
+
+void DeviceManager::onBluetoothDiscoveryFinished() {
+    qDebug() << "DeviceManager: Bluetooth discovery finished";
+    m_bluetoothDiscoveryActive = false;
+    m_bluetoothDevices = m_bluetoothScanner->getDiscoveredDevices();
+    emit bluetoothDevicesUpdated(m_bluetoothDevices);
+    emit bluetoothDiscoveryFinished();
+}
+
+void DeviceManager::onBluetoothDiscoveryError(const QString& error) {
+    qWarning() << "DeviceManager: Bluetooth discovery error:" << error;
+    m_bluetoothDiscoveryActive = false;
+    emit bluetoothDiscoveryError(error);
 }

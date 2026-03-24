@@ -9,6 +9,10 @@ class QtSerialDevice : public DeviceInterface {
 private:
     QSerialPort m_serialPort;
 
+private slots:
+    void onReadyRead();
+    void onErrorOccurred(QSerialPort::SerialPortError error);
+
 public:
     explicit QtSerialDevice();
     ~QtSerialDevice() override;

@@ -6,9 +6,14 @@
 #include <QMutex>
 #include <QMap>
 #include <QTimer>
+#include <QSerialPort>
 #include <QSerialPortInfo>
+#include <QVariantList>
 #include "deviceinterface.h"
 #include "qtserialdevice.h"
+#include "bluetoothserialdevice.h"
+#include "bluetoothscanner.h"
+#include "devicefactory.h"
 
 class DeviceManager : public QObject {
     Q_OBJECT
@@ -55,10 +60,17 @@ public:
     Q_INVOKABLE QStringList getActivePortTypes();
 
     static QStringList allPortTypes();
-    static QString getErrorString(QSerialPortError error);
+    static QString getErrorString(QSerialPort::SerialPortError error);
 
     bool isValidNMEASentence(const QString& sentence);
     QString calculateNMEAChecksum(const QString& sentence);
+
+    Q_INVOKABLE void startBluetoothDiscovery();
+    Q_INVOKABLE void stopBluetoothDiscovery();
+    Q_INVOKABLE QVariantList getBluetoothDevices();
+    Q_INVOKABLE bool isBluetoothDiscoveryActive() const;
+
+    Q_INVOKABLE static QStringList availableBaudRates();
 
 signals:
     void deviceConnected(const QString& deviceType, const QString& portName);
@@ -96,11 +108,20 @@ signals:
     void serialDataReceived(const QString& portName, const QByteArray& data);
     void serialError(const QString& portName, const QString& error);
 
+    void bluetoothDevicesUpdated(const QVariantList& devices);
+    void bluetoothDiscoveryFinished();
+    void bluetoothDiscoveryError(const QString& error);
+    void bluetoothDiscoveryStarted();
+    void bluetoothDiscoveryStopped();
+
 private slots:
     void onDeviceReadyRead(const QString& deviceType, const QByteArray& data);
     void onDeviceError(const QString& deviceType, const QString& error);
     void onDeviceConnectionStateChanged(const QString& deviceType, bool connected);
     void checkConnections();
+    void onBluetoothDeviceDiscovered(const QVariantMap& device);
+    void onBluetoothDiscoveryFinished();
+    void onBluetoothDiscoveryError(const QString& error);
 
 private:
     explicit DeviceManager(QObject* parent = nullptr);
@@ -120,6 +141,10 @@ private:
 
     QTimer* m_connectionTimer;
     bool m_isRunning;
+
+    BluetoothScanner* m_bluetoothScanner;
+    QVariantList m_bluetoothDevices;
+    bool m_bluetoothDiscoveryActive;
 
     void processDeviceBuffer(const QString& deviceType);
     QStringList extractNMEASentences(QByteArray& buffer);

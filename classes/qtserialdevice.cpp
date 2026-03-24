@@ -5,30 +5,45 @@ QtSerialDevice::QtSerialDevice() : DeviceInterface() {}
 
 QtSerialDevice::~QtSerialDevice() = default;
 
+void QtSerialDevice::onReadyRead() {
+    emit readyRead(m_serialPort.readAll());
+}
+
+void QtSerialDevice::onErrorOccurred(QSerialPort::SerialPortError error) {
+    if (error != QSerialPort::NoError) {
+        emit errorOccurred(m_serialPort.errorString());
+    }
+}
+
 bool QtSerialDevice::connect(const QString& deviceIdentifier, const QVariantMap& parameters) {
-    m_serialPort.setPortName(deviceIdentifier);
+    QString portName = deviceIdentifier;
+    
+#ifdef Q_OS_WIN
+    if (portName.startsWith("COM") && portName.mid(3).toInt() > 9) {
+        portName = "\\\\.\\" + portName;
+    }
+#endif
+
+    qDebug() << "QtSerialDevice: Opening port" << portName;
+    
+    m_serialPort.setPortName(portName);
     m_serialPort.setBaudRate(parameters.value("baudRate", 115200).toInt());
     m_serialPort.setFlowControl(QSerialPort::NoFlowControl);
     m_serialPort.setDataBits(QSerialPort::Data8);
     m_serialPort.setParity(QSerialPort::NoParity);
     m_serialPort.setStopBits(QSerialPort::OneStop);
 
-    connect(&m_serialPort, &QSerialPort::readyRead, this, [this]() {
-        emit readyRead(m_serialPort.readAll());
-    });
-
-    connect(&m_serialPort, QOverload<QSerialPort::SerialPortError>::of(&QSerialPort::errorOccurred),
-            this, [this](QSerialPort::SerialPortError error) {
-        if (error != QSerialPort::NoError) {
-            emit errorOccurred(m_serialPort.errorString());
-        }
-    });
+    QObject::connect(&m_serialPort, &QSerialPort::readyRead, this, &QtSerialDevice::onReadyRead);
+    QObject::connect(&m_serialPort, QOverload<QSerialPort::SerialPortError>::of(&QSerialPort::errorOccurred),
+                     this, &QtSerialDevice::onErrorOccurred);
 
     if (!m_serialPort.open(QIODevice::ReadWrite)) {
+        qDebug() << "QtSerialDevice: Failed to open port" << deviceIdentifier << "Error:" << m_serialPort.errorString();
         emit errorOccurred(m_serialPort.errorString());
         return false;
     }
 
+    qDebug() << "QtSerialDevice: Port" << portName << "opened successfully";
     emit connectionStateChanged(true);
     return true;
 }

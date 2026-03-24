@@ -45,7 +45,6 @@ AgIOService::AgIOService(QObject *parent)
     , m_initialized(false)
     , m_ready(false)  // ✅ Phase 6.0.21.3: QML guard - will be set true after full initialization
     , m_cachedAvailablePorts()       // Empty port list initially
-    , m_cachedConnectionStatus()     // Empty connection status map
     , m_cachedPortNames()           // Empty port names map
     , m_cachedBaudRates()           // Empty baud rates map
 {
@@ -2470,11 +2469,6 @@ bool AgIOService::isSerialPortConnected(const QString& portType)
 
     return m_deviceManager->isConnected(portType);
 }
-    bool result = m_cachedConnectionStatus.value(portType, false);
-    qDebug() << "🔍 Returning cached connection status for" << portType << ":" << result;
-
-    return result;
-}
 
 void AgIOService::writeToSerialPort(const QString& portType, const QString& data)
 {
@@ -2840,9 +2834,6 @@ void AgIOService::onPortCloseResult(const QString& portType, bool success)
 void AgIOService::onConnectionStatusResult(const QString& portType, bool isConnected)
 {
     qDebug() << "🔧 AgIOService::onConnectionStatusResult" << portType << isConnected;
-
-    // ✅ Cache the result for immediate access by sync functions
-    m_cachedConnectionStatus[portType] = isConnected;
 
     // Emit specific connection status signals for QML property bindings
     if (portType == "GPS") {

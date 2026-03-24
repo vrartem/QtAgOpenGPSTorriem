@@ -1,24 +1,20 @@
 // Copyright (C) 2024 Michael Torrie and the QtAgOpenGPS Dev Team
 // SPDX-License-Identifier: GNU General Public License v3.0 or later
 //
-// Loaded by FieldOpen.qml. Contains the list of fields
+// Port selection table for AgIO serial/UDP port configuration
 import QtQuick
-import QtQuick.Controls 2.15
-import QtQuick.Layouts
+import QtQuick.Controls
 import AOG
-import "../" //bring in Utils
-
+import "../"
 
 pragma ComponentBehavior: Bound
 
 ListView {
     id: sourseTable
-    //needed for qmlscene testing
-    Component.onCompleted: update_model()
-    onVisibleChanged: selectPortByName(portName)
     clip: true
+    onVisibleChanged: selectPortByName(portName)
 
-    property int sortBy: 1 //1 = name, 2 = portType, negative is reverse
+    property int sortBy: 1
     property string portName: ""
     property string portBaud: ""
     property string currentType: ""
@@ -28,6 +24,8 @@ ListView {
             var item = portModel.get(currentIndex)
             currentType = item.portType
             currentFieldName = item.name
+            portMenu.portName = item.name
+            portMenu.portBaud = item.portParameter
         } else {
             currentType = ""
             currentFieldName = ""
@@ -42,15 +40,14 @@ ListView {
         currentType = ""
     }
 
-    // Добавьте эту функцию в SourseTable
-    function selectPortByName(portName) {
-        if (!portName || portName === "") {
+    function selectPortByName(name) {
+        if (!name || name === "") {
             clear_selection()
             return false
         }
         for (var i = 0; i < portModel.count; i++) {
             var item = portModel.get(i)
-            if (item.name === portName) {
+            if (item.name === name) {
                 currentIndex = i
                 currentFieldName = item.name
                 currentType = item.portType
@@ -62,32 +59,18 @@ ListView {
     }
 
     function update_model() {
-        var portType = "0.0"
-
         portModel.clear()
 
-        // Тестовые данные
-        var testFields = [
-            { name: "ttyHSL0", portType: "SERIAL", portParameter: "115200" },
-            { name: "ttyHSL1", portType: "SERIAL", portParameter: "460800" },
-            { name: "ttyHSL2", portType: "SERIAL", portParameter: "921600" },
-            { name: "ttyHSL3", portType: "SERIAL", portParameter: "115200" },
-            { name: "ttyACM0", portType: "USB", portParameter: "115200" },
-            { name: "RTK_GNSS", portType: "BT", portParameter: "00:12:50:00" },
-            { name: "UDP", portType: "UDP", portParameter: "192.168.0.1" },
-            { name: "SIM", portType: "SIM", portParameter: "" },
-            { name: "GeoLocation", portType: "GnssIn", portParameter: "" }
-
-        ]
-
-        for( var i=0; i < testFields.length; i++) {
+        var ports = AgIOService.getAvailableSerialPorts()
+        for (var i = 0; i < ports.length; i++) {
             portModel.append({
                 index: i,
-                name: testFields[i].name,
-                portType: testFields[i].portType,
-                portParameter: testFields[i].portParameter
+                name: ports[i],
+                portType: "SERIAL",
+                portParameter: "115200"
             })
         }
+
         sort()
     }
 
@@ -108,7 +91,6 @@ ListView {
 
         listModel.remove( sorted, indexes.length - sorted )
 
-        //fix stupid indexes
         for( let j = 0; j < portModel.count ; j++) {
             portModel.get(j).index = j
         }
@@ -133,22 +115,8 @@ ListView {
         currentFieldName = ""
     }
 
-    //TODO implement a model sort function
-
-    Connections {
-        target: FieldInterface
-        function onField_listChanged() {
-            //sourseTable.update_model()
-        }
-    }
-
     property string currentFieldName: ""
     property int adjustWidth: -10
-
-    //Layout.minimumWidth: 200
-    //Layout.minimumHeight: 200
-    //Layout.preferredWidth: 400
-    //Layout.preferredHeight: 400
 
     keyNavigationEnabled: true
 
@@ -157,37 +125,28 @@ ListView {
     focus: true
     headerPositioning: ListView.OverlayHeader
 
-    header: Rectangle {
+    header: Row {
         z: 2
-        color: "white"
-        implicitWidth: sourseTable.width + sourseTable.adjustWidth
-        height: childrenRect.height
+        spacing: 0
 
         Rectangle {
-            id: nameHeaderRect
-
-            anchors.top: parent.top
-            anchors.left: parent.left
             width: sourseTable.width * 0.5
-            height: nameHeaderText.height + 10
-
+            height: 35
             border.color: "black"
             border.width: 1
             color: "white"
 
             Text {
                 id: nameHeaderText
-                anchors.bottom: parent.bottom
-                anchors.left: parent.left
+                anchors.fill: parent
                 anchors.margins: 5
                 text: qsTr("Port name")
                 font.pixelSize: 20
             }
             MouseArea {
                 anchors.fill: parent
-
                 onClicked: {
-                    if (Math.abs(sourseTable.sortBy) != 1) {
+                    if (Math.abs(sourseTable.sortBy) !== 1) {
                         sourseTable.sortBy = 1
                     } else {
                         sourseTable.sortBy = -sourseTable.sortBy
@@ -197,13 +156,8 @@ ListView {
         }
 
         Rectangle {
-            id: portTypeHeaderRect
-
-            anchors.top: parent.top
-            anchors.left: nameHeaderRect.right
-            height: nameHeaderText.height + 10
-
-            width: sourseTable.width * 0.2
+            width: sourseTable.width * 0.25
+            height: 35
             border.color: "black"
             border.width: 1
             color: "white"
@@ -211,47 +165,38 @@ ListView {
             Text {
                 anchors.fill: parent
                 anchors.margins: 5
-                id: portTypeHeader
                 text: qsTr("Type")
                 font.pixelSize: 20
             }
             MouseArea {
                 anchors.fill: parent
-
                 onClicked: {
-                    if (Math.abs(sourseTable.sortBy) != 2) {
+                    if (Math.abs(sourseTable.sortBy) !== 2) {
                         sourseTable.sortBy = 2
                     } else {
                         sourseTable.sortBy = -sourseTable.sortBy
                     }
                 }
             }
-
         }
 
         Rectangle {
-            id: areaHeaderRect
-
-            anchors.top: parent.top
-            anchors.right: parent.right
-            anchors.left: portTypeHeaderRect.right
+            width: sourseTable.width * 0.25 - 10
+            height: 35
             border.color: "black"
             border.width: 1
             color: "white"
 
-            height: nameHeaderText.height + 10
             Text {
                 anchors.fill: parent
                 anchors.margins: 5
-                id: areaHeader
-                text: qsTr("Parameter")
+                text: qsTr("Baud Rate")
                 font.pixelSize: 20
             }
             MouseArea {
                 anchors.fill: parent
-
                 onClicked: {
-                    if (Math.abs(sourseTable.sortBy) != 3) {
+                    if (Math.abs(sourseTable.sortBy) !== 3) {
                         sourseTable.sortBy = 3
                     } else {
                         sourseTable.sortBy = -sourseTable.sortBy
@@ -274,7 +219,6 @@ ListView {
         required property int index
 
         color: ListView.isCurrentItem ? "light blue" : "light grey"
-
 
         Text {
             id: fieldName
@@ -301,182 +245,77 @@ ListView {
             verticalAlignment: Text.AlignVCenter
         }
 
-        Loader {
-            id: portParameterLoader
-            anchors.left: portTypeArea.right
+        MouseArea {
+            anchors.left: parent.left
             anchors.leftMargin: 5
+            anchors.verticalCenter: parent.verticalCenter
+            width: parent.width * 0.5
+            height: 35
+            z: 0
+            onClicked: {
+                sourseTable.currentIndex = fieldDelegate.index
+                sourseTable.currentFieldName = fieldDelegate.name
+                portMenu.portName = fieldDelegate.name
+            }
+        }
+
+        MouseArea {
+            anchors.left: parent.left
+            anchors.leftMargin: parent.width * 0.5
+            anchors.verticalCenter: parent.verticalCenter
+            width: parent.width * 0.25
+            height: 35
+            z: 0
+            onClicked: {
+                sourseTable.currentIndex = fieldDelegate.index
+                sourseTable.currentFieldName = fieldDelegate.name
+            }
+        }
+
+        ComboBox {
+            id: baudRate
             anchors.right: parent.right
             anchors.rightMargin: 5
             anchors.verticalCenter: parent.verticalCenter
             height: 30
-            z: 1
+            width: parent.width * 0.25 - 15
+            font.pixelSize: 14
 
-            sourceComponent: {
-                if (fieldDelegate.portType === "SERIAL")
-                    return comboBoxComponent
-                else if (fieldDelegate.portType === "UDP")
-                    return textFieldComponent
-                else
-                    return textComponent
+            model: ["9600", "19200", "38400", "57600", "115200", "230400", "460800", "921600"]
+
+            currentIndex: {
+                var index = model.indexOf(fieldDelegate.portParameter)
+                return index !== -1 ? index : 4
             }
-        }
 
-        Component {
-            id: textComponent
-
-            Text {
-                text: fieldDelegate.portParameter
-                font.pixelSize: 16
-                verticalAlignment: Text.AlignVCenter
-                height: 30
-                width: parent.width
+            background: Rectangle {
+                color: fieldDelegate.ListView.isCurrentItem ? "light blue" : "white"
+                radius: 3
+                border.color: "#888"
+                border.width: 1
             }
-        }
 
-        Component {
-            id: comboBoxComponent
-
-            ComboBox {
-                id: baudRate
-                width: parent.width
-                height: 30
-                font.pixelSize: 16
-
-                model: ["9600", "19200", "38400", "57600", "115200", "230400", "460800", "921600"]
-
-                currentIndex: {
-                    var index = model.indexOf(fieldDelegate.portParameter)
-                    return index !== -1 ? index : 4
-                }
-
-                background: Rectangle {
-                    color: fieldDelegate.color
-                    radius: 3
-                    border.color: "#888"
-                    border.width: 1
-                }
-
-                // Устанавливает скорость из глобального portBaud
-                function setBaudFromPortBaud() {
-                    var baud = sourseTable.portBaud
-                    if (baud && baud !== "") {
-                        var idx = model.indexOf(baud)
-                        if (idx >= 0 && currentIndex !== idx) {
-                            currentIndex = idx
-                        }
-                    }
-                }
-
-                // При создании делегата
-                Component.onCompleted: {
-                    // Если эта строка является целевой (имя совпадает с portName)
-                    if (fieldDelegate.name === sourseTable.portName &&
-                        fieldDelegate.portType === "SERIAL" &&
-                        sourseTable.currentIndex === fieldDelegate.index) {
-                        setBaudFromPortBaud()
-                    }
-                }
-
-                Connections {
-                    target: sourseTable
-
-                    // При изменении выделенной строки
-                    function onCurrentIndexChanged() {
-                        if (fieldDelegate.name === sourseTable.portName &&
-                            fieldDelegate.portType === "SERIAL" &&
-                            sourseTable.currentIndex === fieldDelegate.index) {
-                            setBaudFromPortBaud()
-                        }
-                    }
-
-                    // При изменении значения portBaud
-                    function onPortBaudChanged() {
-                        if (fieldDelegate.name === sourseTable.portName &&
-                            fieldDelegate.portType === "SERIAL" &&
-                            sourseTable.currentIndex === fieldDelegate.index) {
-                            setBaudFromPortBaud()
-                        }
-                    }
-                }
-
-                onActivated: {
-                    portModel.setProperty(fieldDelegate.index, "portParameter", model[currentIndex])
-                    sourseTable.currentIndex = fieldDelegate.index
-                    sourseTable.currentFieldName = fieldDelegate.name
-                }
-            }
-        }
-
-        Component {
-            id: textFieldComponent
-
-            TextField {
-                id: ipAddressField
-                width: parent.width
-                height: 30
-                font.pixelSize: 16
-                text: fieldDelegate.portParameter
-                placeholderText: "127.0.0.1:port"
-
-                background: Rectangle {
-                    color: fieldDelegate.color
-                    radius: 3
-                    border.color: "#888"
-                    border.width: 1
-                }
-
-                // Валидация IP адреса (опционально)
-                validator: RegularExpressionValidator {
-                    regularExpression: /^(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?):\d{1,5}$/
-                }
-
-                onEditingFinished: {
-                    // Сохраняем значение при завершении редактирования
-                    portModel.setProperty(fieldDelegate.index, "portParameter", text)
-                    sourseTable.currentIndex = fieldDelegate.index
-                    sourseTable.currentFieldName = fieldDelegate.name
-                }
-
-                // Выделяем строку при получении фокуса
-                onFocusChanged: {
-                    if (focus) {
-                        sourseTable.currentIndex = fieldDelegate.index
-                        sourseTable.currentFieldName = fieldDelegate.name
-                    }
-                }
-            }
-        }
-
-        // MouseArea для левой части (имя и тип)
-        MouseArea {
-            anchors.top: parent.top
-            anchors.left: parent.left
-            anchors.right: portTypeArea.right
-            anchors.bottom: parent.bottom
-            z: 0
-
-            onClicked: {
+            onActivated: {
+                portModel.setProperty(fieldDelegate.index, "portParameter", model[currentIndex])
                 sourseTable.currentIndex = fieldDelegate.index
                 sourseTable.currentFieldName = fieldDelegate.name
+                portMenu.portBaud = model[currentIndex]
             }
-        }
 
-        // MouseArea для правой части, только если там Text (не ComboBox и не TextField)
-        MouseArea {
-            anchors.top: parent.top
-            anchors.left: portTypeArea.right
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            enabled: fieldDelegate.portType !== "SERIAL" && fieldDelegate.portType !== "UDP"
-            z: 0
-
-            onClicked: {
-                sourseTable.currentIndex = fieldDelegate.index
-                sourseTable.currentFieldName = fieldDelegate.name
+            Component.onCompleted: {
+                if (fieldDelegate.name === sourseTable.portName) {
+                    var idx = model.indexOf(sourseTable.portBaud)
+                    if (idx >= 0) {
+                        currentIndex = idx
+                    }
+                }
             }
         }
     }
+
     ListModel {
         id: portModel
     }
+
+    Component.onCompleted: update_model()
 }

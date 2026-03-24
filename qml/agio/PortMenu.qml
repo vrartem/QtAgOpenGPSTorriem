@@ -19,6 +19,8 @@ Dialog {
     anchors.centerIn: parent
     modal: false
     function show(){
+        AgIOService.getAvailableSerialPorts()
+        sourseTable.update_model()
         parent.visible = true
     }
 
@@ -171,7 +173,7 @@ Dialog {
                 text: qsTr("Delete port")
                 enabled: sourseTable.currentIndex > -1 && sourseTable.currentType === "BT"
                 onClicked: {
-                    portInterface.deleteport(sourseTable.currentFieldName)
+                    AgIOService.closeSerialPort(moduleType)
                     // После удаления список должен обновиться (через backend)
                 }
             }
@@ -227,7 +229,7 @@ Dialog {
                 //height: 75
                 enabled: sourseTable.currentIndex > -1
                 onClicked: {
-                    portInterface.openport(sourseTable.currentportName) // Qt 6.8 MODERN: Direct Q_INVOKABLE call
+                    AgIOService.openSerialPort(moduleType, sourseTable.portName, parseInt(portBaud))
                     sourseTable.clear_selection()
                     portMenu.close()
                 }
